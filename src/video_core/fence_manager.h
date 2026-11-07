@@ -103,10 +103,9 @@ private:
     /// it have retired. Only the forced waits pay for it (about 20 a second in that title).
     void SignalFenceImpl(std::function<void()>&& func, bool forced_wait) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
-        // A fence that writes a fence-flagged query report is never skipped as empty: a skipped
+        // A fence that writes a fence-flagged counter report is never skipped as empty: a skipped
         // fence runs its operation at once, before the host GPU has run the work the report
-        // follows, and Ocarina of Time then reads a wrong report (white flashes on leaves and walls
-        // at low GPU accuracy).
+        // counts (VideoCore::KeepFenceReportPending).
         const bool delay_by_setting = VideoCore::g_signaling_query_report_fence ||
                                       (Settings::IsGPUFenceBehaviorDefault()
                                            ? Settings::IsGPULevelHigh()

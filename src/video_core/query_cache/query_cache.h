@@ -350,6 +350,23 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     }
     const bool report_noted =
         posted ? posted->noted : impl->rasterizer.NoteReportPending(cpu_addr, report_size);
+    // A fence-flagged counter report stays registered until its fence runs (VideoCore::
+    // KeepFenceReportPending): freeing it here and running it on a skipped fence read the count
+    // before the host GPU had drawn what it covers. Read once: both halves below must agree.
+    const bool keep_pending =
+        is_fence && VideoCore::KeepFenceReportPending(counter_type == QueryType::Payload);
+    const bool is_synced = !keep_pending &&
+                           (Settings::IsGPUFenceBehaviorDefault()
+                                ? !Settings::IsGPULevelHigh()
+                                : !Settings::IsGPUFenceBehaviorBalanced() &&
+                                      !Settings::IsGPUFenceBehaviorAccurate()) &&
+                           is_fence;
+    if (is_synced && counter_type == QueryType::Payload && !(posted && posted->by_value)) {
+        // Its operation can free it before the next SyncWrites: sync the value itself, not the
+        // query's slot, which a later report could take over first.
+        streamer->ForgetPendingSync(new_query_id);
+        streamer->AddSyncValue(cpu_addr, payload, has_timestamp ? 8 : 4);
+    }
     // What the operation needs, small enough for MSVC's std::function to hold without allocating:
     // a report per draw (Ocarina of Time's occlusion counts) allocated one each. Host pointers are
     // looked up when it runs.
@@ -463,11 +480,18 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                   "the report operation must fit MSVC's std::function storage");
     std::function<void()> operation(operation_body);
     if (is_fence) {
-        VideoCore::g_signaling_query_report_fence = true;
+        // Both halves are needed: keeping the fence alone, with the query left out of the cache,
+        // leaves a stale operation behind (channels then wait on a semaphore that moved past them).
+        VideoCore::g_signaling_query_report_fence = keep_pending;
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
     } else {
         impl->rasterizer.SyncOperation(std::move(operation));
+    }
+    if (is_synced) {
+        // Left out of the cache, so nothing waits on it. It is freed once its operation has run,
+        // like every other report: the operation reads the query, its address included.
+        return;
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
     {
