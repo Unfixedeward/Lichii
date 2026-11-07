@@ -162,8 +162,8 @@ AboutDialog::AboutDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     links_layout->setContentsMargins(0, 0, 0, 0);
     links_layout->setSpacing(0);
     const std::pair<QString, QString> link_targets[] = {
-        {tr("Source Code"), QStringLiteral("https://github.com/zortos293/Eglantine")},
-        {tr("Report an Issue"), QStringLiteral("https://github.com/zortos293/Eglantine/issues")},
+        {tr("Source Code"), QStringLiteral("https://github.com/Unfixedeward/Lichii/tree/intel-arc")},
+        {tr("Report an Issue"), QStringLiteral("https://github.com/Unfixedeward/Lichii/issues")},
         {tr("Credits and License"),
          QStringLiteral("https://github.com/zortos293/Eglantine#credits-and-license")},
     };
