@@ -55,7 +55,8 @@ bool SupportsCooperativeHmma(const IR::Program& program) {
 // word layout, and PatchCooperativeHmma replaces the opcodes after assembly: OpTypeStruct for the
 // types, OpSelect for the multiply-add, an OpLoad of a matrix for a load and a 7-word OpStore of a
 // multiply-add result for a store. The type operands are constants that no real structure has as
-// members. B and the accumulator are 16 rows by the given columns.
+// members. A is the given rows by 16, B 16 by the given columns and the accumulator rows by
+// columns: 16 rows, except Intel Xe2's 8x16x16.
 void DeclareCooperativeMatrices(Sirit::Module& module, u32 spirv_version) {
     module.AddExtension("SPV_KHR_cooperative_matrix");
     module.AddCapability(spv::Capability::CooperativeMatrixKHR);
@@ -76,20 +77,21 @@ Id DefineMatrixType(Sirit::Module& module, Id u32_type, Id component, u32 rows, 
 }
 
 CooperativeHmmaTypes DefineCooperativeHmmaTypes(Sirit::Module& module, Id u32_type, u32 columns,
-                                                u32 spirv_version) {
+                                                u32 spirv_version, u32 rows = 16) {
     DeclareCooperativeMatrices(module, spirv_version);
     const Id float16{module.TypeFloat(16)};
-    const auto matrix{[&](u32 cols, spv::CooperativeMatrixUse use) {
-        return DefineMatrixType(module, u32_type, float16, 16, cols, use);
+    const auto matrix{[&](u32 matrix_rows, u32 cols, spv::CooperativeMatrixUse use) {
+        return DefineMatrixType(module, u32_type, float16, matrix_rows, cols, use);
     }};
-    const Id matrix_c{matrix(columns, spv::CooperativeMatrixUse::MatrixAccumulatorKHR)};
+    const Id matrix_c{matrix(rows, columns, spv::CooperativeMatrixUse::MatrixAccumulatorKHR)};
     return CooperativeHmmaTypes{
         .float16 = float16,
         .float16x2 = module.TypeVector(float16, 2),
-        .matrix_a = matrix(16, spv::CooperativeMatrixUse::MatrixAKHR),
-        .matrix_b = matrix(columns, spv::CooperativeMatrixUse::MatrixBKHR),
+        .matrix_a = matrix(rows, 16, spv::CooperativeMatrixUse::MatrixAKHR),
+        .matrix_b = matrix(16, columns, spv::CooperativeMatrixUse::MatrixBKHR),
         .matrix_c = matrix_c,
         .product = matrix_c,
+        .rows = rows,
     };
 }
 
@@ -189,7 +191,8 @@ void SubgroupBarrier(EmitContext& ctx) {
 // One HMMA.16816.F16 (or .1688 with zero upper halves) of a 32-lane warp on 16x16x16 matrices: the
 // NVIDIA fragments go to row-major A, column-major B (columns 8-15 zero) and row-major C tiles in
 // shared memory, one cooperative-matrix multiply-add replaces the per-lane emulation, and each lane
-// reads its two D words back from where it wrote C.
+// reads its two D words back from where it wrote C. With 8-row matrices (Intel Xe2's 8x16x16) the
+// top and bottom halves of A and C are two products with the same B.
 Id EmitCooperativeTensorMulAdd(EmitContext& ctx, const CooperativeHmmaTypes& types,
                                u32 scratch_word, Id a, Id b, Id c) {
     const Id u32ty = ctx.U32[1];
@@ -233,16 +236,25 @@ Id EmitCooperativeTensorMulAdd(EmitContext& ctx, const CooperativeHmmaTypes& typ
         return ctx.OpLoad(type, SharedWord(ctx, tile),
                           std::span<const Sirit::MemoryAccessLiteral>(operands));
     };
-    const Id matrix_a = load(types.matrix_a, tile_a, LayoutRowMajor);
-    const Id matrix_b = load(types.matrix_b, tile_b, LayoutColumnMajor);
-    const Id matrix_c = load(types.matrix_c, tile_c, LayoutRowMajor);
-    // OpCooperativeMatrixMulAddKHR and OpCooperativeMatrixStoreKHR %pointer %object %layout
-    // %stride %memory_operands after PatchCooperativeHmma.
-    const Id matrix_d = ctx.OpSelect(types.matrix_c, matrix_a, matrix_b, matrix_c);
-    const std::array<Sirit::MemoryAccessLiteral, 4> store_operands{
-        imm(LayoutRowMajor).value, stride.value, available[0], available[1]};
-    ctx.OpStore(SharedWord(ctx, tile_c), matrix_d,
-                std::span<const Sirit::MemoryAccessLiteral>(store_operands));
+    // Eight rows of a tile are 64 words. The first product emits what the 16-row path always did,
+    // in the same order (A, B, C), so its SPIR-V is unchanged on NVIDIA and AMD.
+    std::optional<Id> matrix_b;
+    for (u32 row = 0; row < 16; row += types.rows) {
+        const Id rows_a = row == 0 ? tile_a : add(tile_a, imm(row * 8));
+        const Id rows_c = row == 0 ? tile_c : add(tile_c, imm(row * 8));
+        const Id matrix_a = load(types.matrix_a, rows_a, LayoutRowMajor);
+        if (!matrix_b) {
+            matrix_b = load(types.matrix_b, tile_b, LayoutColumnMajor);
+        }
+        const Id matrix_c = load(types.matrix_c, rows_c, LayoutRowMajor);
+        // OpCooperativeMatrixMulAddKHR and OpCooperativeMatrixStoreKHR %pointer %object %layout
+        // %stride %memory_operands after PatchCooperativeHmma.
+        const Id matrix_d = ctx.OpSelect(types.matrix_c, matrix_a, *matrix_b, matrix_c);
+        const std::array<Sirit::MemoryAccessLiteral, 4> store_operands{
+            imm(LayoutRowMajor).value, stride.value, available[0], available[1]};
+        ctx.OpStore(SharedWord(ctx, rows_c), matrix_d,
+                    std::span<const Sirit::MemoryAccessLiteral>(store_operands));
+    }
     SubgroupBarrier(ctx);
     const Id d0 = ctx.LoadShared(u32ty, SharedWord(ctx, add(tile_c, row_lo)));
     const Id d1 = ctx.LoadShared(u32ty, SharedWord(ctx, add(tile_c, row_hi)));
@@ -376,7 +388,8 @@ bool HasUniformMatrixCalls(const IR::Program& program);
 
 std::optional<u32> ReserveCooperativeHmmaScratch(const Profile& profile, IR::Program& program) {
     const bool tiles = profile.support_cooperative_hmma_8x8x8;
-    if ((!profile.support_cooperative_hmma_16x16x16 && !tiles) ||
+    if ((!profile.support_cooperative_hmma_16x16x16 && !tiles &&
+         !profile.support_cooperative_hmma_8x16x16) ||
         !SupportsCooperativeHmma(program)) {
         return std::nullopt;
     }
@@ -522,7 +535,8 @@ void DefineSoftwareMatrixFunctions(EmitContext& ctx, const IR::Program& program)
         ctx.cooperative_hmma =
             ctx.profile.support_cooperative_hmma_8x8x8
                 ? DefineCooperativeHmmaTileTypes(ctx, ctx.U32[1], ctx.profile.supported_spirv)
-                : DefineCooperativeHmmaTypes(ctx, ctx.U32[1], 16, ctx.profile.supported_spirv);
+                : DefineCooperativeHmmaTypes(ctx, ctx.U32[1], 16, ctx.profile.supported_spirv,
+                                             ctx.profile.support_cooperative_hmma_8x16x16 ? 8 : 16);
         ctx.tensor_scratch_warps = program.workgroup_size[0] * program.workgroup_size[1] *
                                    program.workgroup_size[2] / GUEST_WARP_LANES;
         ctx.AddCapability(spv::Capability::GroupNonUniform);

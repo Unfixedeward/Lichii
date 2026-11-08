@@ -139,6 +139,9 @@ struct Profile {
     /// The software HMMA reads its operands from shared memory instead of subgroup shuffles,
     /// where shuffles cost more (Apple GPUs through MoltenVK)
     bool software_hmma_through_shared_memory{};
+    /// Without the 16x16x16 shape, HMMA runs through shared memory as two 8x16x16 cooperative
+    /// matrix products (Intel Xe2)
+    bool support_cooperative_hmma_8x16x16{};
     u32 max_subgroup_size{};
 
     u32 gl_max_compute_smem_size{};
