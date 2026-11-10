@@ -266,6 +266,10 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder, bool 
         if (setting->Id() == Settings::values.frame_gen_flyhigh_gpu_priority.Id()) {
             continue;
         }
+        // Intel's XeSS runtime is Windows-only.
+        if (setting->Id() == Settings::values.intel_xess.Id()) {
+            continue;
+        }
 #endif
 
         ConfigurationShared::Widget* widget = [&]() {
