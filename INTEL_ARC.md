@@ -110,9 +110,10 @@ used instead.
   GPU thread that records Vulkan commands. Its first version, on by default in build 366, cost
   about 70% of the frame rate in one of upstream's Ocarina tests, and build 386 turned it off.
   Upstream has since reworked it and turned it on for every driver but AMD's Windows driver and
-  Macs, Intel's included. It hasn't been measured on Arc here yet: if a build runs slower than the
-  one before, turn it off (or set `EDEN_NX2_RENDER_FOLLOWER=0`), restart the game and compare. The
-  log says `GPU render thread: on` or `off`.
+  Macs, Intel's included. Build 650 runs Ocarina well on a B580 with it on, though it hasn't been
+  timed on and off here: if a build runs slower than the one before, turn it off (or set
+  `EDEN_NX2_RENDER_FOLLOWER=0`), restart the game and compare. The log says
+  `GPU render thread: on` or `off`.
 - **Ocarina fixes** (build 650): volumetric fog corruption, Water Temple stalls and Hyrule Field
   performance (#3259, #3206, #3246).
 
@@ -121,7 +122,7 @@ used instead.
 Newest first. Each port keeps every change above; these are the ones that needed more than
 re-applying.
 
-- **Build 650** (branch `intel-arc-650`, not yet released). Upstream added its own HMMA paths for
+- **Build 650** (release build-1005). Upstream added its own HMMA paths for
   Apple GPUs (8x8x8 cooperative matrices, and a shared-memory software version). The Arc 8x16x16
   path and the Intel broadcast fallback now sit beside them, and the HMMA code for NVIDIA and AMD
   is the same as upstream's. XeSS takes upstream's longer history pause limit. The redesigned
