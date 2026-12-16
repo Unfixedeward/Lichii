@@ -97,7 +97,12 @@ RasterizerOpenGL::RasterizerOpenGL(Core::Frontend::EmuWindow& emu_window_, Tegra
                    program_manager, state_tracker, gpu.ShaderNotify()),
       query_cache(*this, device_memory_), accelerate_dma(buffer_cache, texture_cache),
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache),
-      blit_image(program_manager_) {}
+      blit_image(program_manager_) {
+    texture_cache.SetPendingCpuWrites(
+        [this](const std::function<void(DAddr, size_t)>& callback) {
+            gpu.ForEachPendingCpuWrite(callback);
+        });
+}
 
 RasterizerOpenGL::~RasterizerOpenGL() = default;
 
@@ -214,7 +219,7 @@ void RasterizerOpenGL::Clear(u32 layer_count) {
     SyncStencilTestState();
 
     std::scoped_lock lock{texture_cache.mutex};
-    texture_cache.UpdateRenderTargets(true);
+    texture_cache.UpdateRenderTargets(true, layer_count);
     state_tracker.BindFramebuffer(texture_cache.GetFramebuffer()->Handle());
     SyncViewport();
     if (regs.clear_control.use_scissor) {
@@ -432,6 +437,7 @@ void RasterizerOpenGL::DispatchCompute() {
     if (pipeline->UsesLocalMemory()) {
         program_manager.LocalMemoryWarmup();
     }
+    std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     pipeline->SetEngine(kepler_compute, gpu_memory);
     pipeline->Configure();
     const auto& qmd{kepler_compute->launch_description};
@@ -1546,6 +1552,16 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
                                   const Tegra::DMA::BufferOperand& buffer_operand,
                                   const Tegra::DMA::ImageOperand& image_operand) {
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
+}
+
+bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobLayoutAt(address, size);
+}
+
+void AccelerateDMA::MarkNativeLayout(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    texture_cache.MarkNativeOrderAt(address, size);
 }
 
 } // namespace OpenGL

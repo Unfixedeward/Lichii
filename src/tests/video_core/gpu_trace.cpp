@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/maxwell_dma.h"
+#include "video_core/gpu_trace/recorder.h"
 #include "video_core/gpu_trace/sample.h"
 #include "video_core/gpu_trace/state.h"
 #include "video_core/gpu_trace/trace_file.h"
@@ -138,6 +140,83 @@ TEST_CASE("The sample GPU trace has a snapshot, submits and presents", "[video_c
         CHECK(submits == 2);
         CHECK(presents == 4);
     }
+}
+
+TEST_CASE("The draw sample GPU trace writes its programs and data, then draws",
+          "[video_core][gpu_trace]") {
+    const Tests::TempDir directory{"lichii-gpu-trace-draw-sample"};
+    const auto path = directory / "trace.lxtrace";
+    REQUIRE(WriteDrawSampleTrace(path));
+    {
+        Reader reader{path};
+        REQUIRE(reader.Error().empty());
+        size_t writes = 0;
+        size_t submits = 0;
+        size_t presents = 0;
+        bool snapshot_end = false;
+        bool end = false;
+        while (const auto record = reader.Next()) {
+            switch (record->type) {
+            case RecordType::SnapshotEnd:
+                snapshot_end = true;
+                break;
+            case RecordType::Memory:
+                CHECK(snapshot_end);
+                ++writes;
+                break;
+            case RecordType::Submit:
+                CHECK(snapshot_end);
+                ++submits;
+                break;
+            case RecordType::Present:
+                CHECK(snapshot_end);
+                CHECK(submits == presents + 1);
+                ++presents;
+                break;
+            case RecordType::End:
+                end = true;
+                break;
+            default:
+                break;
+            }
+        }
+        CHECK(reader.Error().empty());
+        CHECK(end);
+        // Two programs, the vertices and the indices, then each frame's commands.
+        CHECK(writes == 4 + 4);
+        CHECK(submits == 4);
+        CHECK(presents == 4);
+    }
+}
+
+TEST_CASE("The upload sample GPU trace writes new buffer data before every part of a frame",
+          "[video_core][gpu_trace]") {
+    const Tests::TempDir directory{"lichii-gpu-trace-upload-sample"};
+    const auto path = directory / "trace.lxtrace";
+    REQUIRE(WriteUploadSampleTrace(path));
+    Reader reader{path};
+    REQUIRE(reader.Error().empty());
+    size_t writes = 0;
+    size_t submits = 0;
+    size_t presents = 0;
+    bool snapshot_end = false;
+    while (const auto record = reader.Next()) {
+        if (record->type == RecordType::SnapshotEnd) {
+            snapshot_end = true;
+        } else if (record->type == RecordType::Memory && snapshot_end) {
+            ++writes;
+        } else if (record->type == RecordType::Submit) {
+            ++submits;
+        } else if (record->type == RecordType::Present) {
+            CHECK(submits == (presents + 1) * 8);
+            ++presents;
+        }
+    }
+    CHECK(reader.Error().empty());
+    // Two programs, then vertices, indices and the commands of each of the 8 parts of 4 frames.
+    CHECK(writes == 2 + 4 * 8 * 3);
+    CHECK(submits == 4 * 8);
+    CHECK(presents == 4);
 }
 
 TEST_CASE("GPU trace reader reads format 1 traces, not newer ones than its own",
@@ -267,4 +346,29 @@ TEST_CASE("A format 1 trace's pusher and QMD state records restore",
     CHECK(std::memcmp(captured.data() + sizeof(address), state.data(), state.size() - 1) == 0);
     CHECK_FALSE(StateAccess::Restore(old_qmds, FormatVersion, nullptr, channel.get(), syncpoints));
     shared.CopyStates(kept);
+}
+
+TEST_CASE("The GPU trace file trigger follows a switch set after static initialization",
+          "[video_core][gpu_trace]") {
+    if (std::getenv("EDEN_NX2_GPU_TRACE") != nullptr) {
+        SKIP("EDEN_NX2_GPU_TRACE is set in this environment");
+    }
+    const auto set_switch = [](const char* value) {
+#ifdef _WIN32
+        REQUIRE(_putenv_s("EDEN_NX2_GPU_TRACE", value) == 0);
+#else
+        if (value[0] == '\0') {
+            REQUIRE(unsetenv("EDEN_NX2_GPU_TRACE") == 0);
+        } else {
+            REQUIRE(setenv("EDEN_NX2_GPU_TRACE", value, 1) == 0);
+        }
+#endif
+    };
+    // nx2_switches.txt reaches the environment in main(), after static initialization.
+    set_switch("trace-dir");
+    VideoCommon::GpuTrace::ReadSwitch();
+    CHECK(VideoCommon::GpuTrace::g_file_trigger);
+    set_switch("");
+    VideoCommon::GpuTrace::ReadSwitch();
+    CHECK_FALSE(VideoCommon::GpuTrace::g_file_trigger);
 }

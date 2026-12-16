@@ -39,6 +39,15 @@ class PipelineCache;
 class PipelineStatistics;
 class Scheduler;
 
+/// The stage create flags of a compute pipeline whose SPIR-V uses cooperative matrices, or not:
+/// cooperative matrices need full subgroups.
+[[nodiscard]] inline VkPipelineShaderStageCreateFlags ComputeStageCreateFlags(
+    bool uses_cooperative_matrix) {
+    constexpr VkPipelineShaderStageCreateFlags FullSubgroups =
+        VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+    return uses_cooperative_matrix ? FullSubgroups : VkPipelineShaderStageCreateFlags{};
+}
+
 class ComputePipeline {
 public:
     /// `binary_key` is the pipeline's key for shader cache v2's driver layer, `binaries` (or null)
@@ -52,7 +61,7 @@ public:
                              VideoCore::ShaderNotify* shader_notify, const Shader::Info& info,
                              vk::ShaderModule spv_module, u64 shader_hash,
                              std::vector<u8> kept_spirv,
-                             std::function<vk::ShaderModule(std::vector<u8>&)> emit = {});
+                             std::function<vk::ShaderModule(std::vector<u8>&, bool&)> emit = {});
 
     ~ComputePipeline();
 
@@ -81,6 +90,60 @@ public:
                                             std::optional<ByteAddressedShadow>& shadow,
                                             BindCommand* deferred_bind = nullptr);
 
+    /// EDEN_NX2_RENDER_UNLEND_DISPATCH: the back's half of an unlent dispatch, by value.
+    struct BackHalf {
+        /// Not value-initialized: the small vectors' inline storage stays untouched.
+        BackHalf() {}
+
+        /// Texture and image handles as read from memory, in descriptor order.
+        boost::container::small_vector<u32, 16> handles;
+        /// Buffer descriptor entries.
+        boost::container::small_vector<DescriptorUpdateEntry, 16> entries;
+        /// Deferred clean small compute uniform buffers resolved on GPURender.
+        boost::container::small_vector<VideoCommon::DeferredStreamUniform, 16> stream_uniforms;
+        /// The buffer commands, played on GPURender as the dispatch's stamp.
+        VideoCommon::CommandArena commands;
+        size_t channel_id{};
+        u64 stamp{};
+        u64 inline_ring_end{};
+    };
+    /// Whether the pipeline's dispatches can go unlent: built and bound, no texture or image
+    /// buffers, no byte-addressed images.
+    [[nodiscard]] bool CanUnlend() const noexcept {
+        return unlend_ok && IsBuilt() && IsBound();
+    }
+    [[nodiscard]] bool HasStorageImages() const noexcept {
+        return !info.image_descriptors.empty();
+    }
+    struct HandleCbufRange {
+        u32 cbuf_index;
+        u32 offset;
+        u32 size;
+    };
+    /// The constant buffers the back reads handles and storage buffer descriptors from (all of
+    /// them where a handle is computed at dispatch time).
+    [[nodiscard]] u32 HandleConstBuffers() const noexcept {
+        return handle_cbufs;
+    }
+    /// Constant buffers that need a full-buffer owed-word check (dynamic handle programs).
+    [[nodiscard]] u32 DynamicHandleConstBuffers() const noexcept {
+        return dynamic_handle_cbufs;
+    }
+    /// Fixed constant-buffer byte ranges read by ConfigureBack (SSBO descriptors & direct handles).
+    [[nodiscard]] std::span<const HandleCbufRange> HandleConstBufferRanges() const noexcept {
+        return handle_cbuf_ranges;
+    }
+    /// The back: the buffer bindings and the handle values.
+    void ConfigureBack(Tegra::Engines::KeplerCompute& kepler_compute,
+                       Tegra::MemoryManager& gpu_memory, BufferCache& buffer_cache, BackHalf& half,
+                       GuestDescriptorQueue& capture);
+    /// GPURender: the images, the descriptors and the binding, from `pools`.
+    bool ConfigureRender(BackHalf& half, const VideoCommon::ComputePools& pools,
+                         Scheduler& scheduler, TextureCache& texture_cache,
+                         BufferCacheRuntime& buffer_runtime,
+                         Tegra::MaxwellDeviceMemoryManager& device_memory,
+                         BindCommand* deferred_bind);
+
     /// Whether the bindings fit an Ocarina upscale pass: one written image, no other writes.
     [[nodiscard]] bool CanReplaceOcarinaUpscale() const;
 
@@ -90,6 +153,10 @@ public:
 
     [[nodiscard]] u64 ShaderHash() const noexcept {
         return shader_hash;
+    }
+
+    [[nodiscard]] const Shader::Info& ShaderInfo() const noexcept {
+        return info;
     }
 
     /// Whether the driver build has finished (or failed: then IsBound is false), so KeptSpirv() is
@@ -145,15 +212,31 @@ private:
     /// Builds the pipeline once, on whichever thread gets here first.
     void RunBuild();
 
+    /// Configure's tail, once the buffer entries are queued: image descriptors, descriptor
+    /// memory and the binding.
+    ConfigureResult FinishConfigure(Scheduler& scheduler, TextureCache& texture_cache,
+                                    std::span<const VideoCommon::ImageViewInOut> views,
+                                    std::span<const VideoCommon::SamplerId> samplers,
+                                    const std::optional<ByteAddressedShadow>& shadow,
+                                    std::optional<size_t> shadow_index, BindCommand* deferred_bind);
+
     const Device& device;
     vk::PipelineCache& pipeline_cache;
     PipelineBinaries* const binaries;
     const u64 binary_key;
     GuestDescriptorQueue& guest_descriptor_queue;
     DescriptorBufferRing& descriptor_buffer_ring;
+    /// Read on the render thread while a deferred emission runs: never written after construction.
     Shader::Info info;
+    /// Whether the SPIR-V uses cooperative matrices, for the build only: info's at construction,
+    /// then the deferred emission's, set in the job's CPU stage before its driver stage builds.
+    bool uses_cooperative_matrix{};
     u64 shader_hash{};
     u32 num_descriptor_entries{};
+    bool unlend_ok{};
+    u32 handle_cbufs{};
+    u32 dynamic_handle_cbufs{};
+    boost::container::small_vector<HandleCbufRange, 16> handle_cbuf_ranges;
     boost::container::small_vector<VideoCommon::ImageViewId, 8> written_images;
     bool wait_logged{};
     std::vector<SampledImage> sampled_images;
@@ -173,6 +256,11 @@ private:
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};
+    /// Counts the build as done in the "Building: N shader(s)" status, once: when it ran, or
+    /// when the pipeline went with its build still queued (cancelled, never run).
+    void NotifyBuilt() noexcept;
+    VideoCore::ShaderNotify* build_notify{};
+    std::atomic_bool build_notified{false};
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::atomic_bool is_built{false};
