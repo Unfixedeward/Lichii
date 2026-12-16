@@ -122,12 +122,15 @@ used instead.
 Newest first. Each port keeps every change above; these are the ones that needed more than
 re-applying.
 
-- **Build 650** (release build-1005). Upstream added its own HMMA paths for
+- **Build 650** (release build-1006). Upstream added its own HMMA paths for
   Apple GPUs (8x8x8 cooperative matrices, and a shared-memory software version). The Arc 8x16x16
   path and the Intel broadcast fallback now sit beside them, and the HMMA code for NVIDIA and AMD
   is the same as upstream's. XeSS takes upstream's longer history pause limit. The redesigned
   About dialog links to this fork. The release workflow leaves out upstream's new `nightly.yml`,
-  which would build and publish a nightly every 4 hours.
+  which would build and publish a nightly every 4 hours. It also installs the Vulkan loader's
+  development files before building fsr4-vk, the FSR 4 library in the Linux packages: GitHub's
+  runner image no longer has them, which upstream's cached build of fsr4-vk hides, so the first
+  release attempt (build-1005) failed on Linux and published nothing.
 - **Build 410.** No conflicts in the code.
 - **Build 386.** Upstream found that a query freed early can be reused before its value is synced
   to the GPU, and syncs immediate payloads by value (#2425). The semaphore payloads this fork
