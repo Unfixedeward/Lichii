@@ -2,11 +2,16 @@
 
 This fork is upstream [Lichii](https://github.com/zortos293/Lichii) with fixes for Intel Arc GPUs,
 made while getting The Legend of Zelda: Ocarina of Time (Switch 2) running on an Arc B580. The
-`intel-arc` branch is the current upstream build plus these changes; on GPUs other than Intel it
-behaves like upstream.
+`intel-arc` branch is the released upstream build plus these changes. On GPUs other than Intel it
+behaves like upstream, apart from the drawbridge fog and ASTC fixes and the XeSS option below.
 
 It's unofficial. Report problems with these builds in this fork's
 [issues](https://github.com/Unfixedeward/Lichii/issues), not to upstream.
+
+Each new upstream build is ported first on its own `intel-arc-<build>` branch (the newest is
+[`intel-arc-650`](https://github.com/Unfixedeward/Lichii/tree/intel-arc-650)), and merged into
+`intel-arc`, which makes a release, when it's ready. What changed in each port, and why, is under
+[Port notes](#port-notes).
 
 Measured on an Arc B580 (driver 101.9150, i7-11700F) with upstream build 130 and these changes, Ocarina's
 intro and title screen run at 60 fps, and Hyrule Field at a median of about 37 fps, 45-52 in
@@ -24,6 +29,8 @@ stretches and 60 in lighter areas. The same PC ran it at about 10 fps before the
    shader caches and `nx2_switches.txt` as they are. **Keep Old Data** copies it instead. Games,
    keys and firmware are not included: use only what you've legally dumped yourself.
 4. The built-in updater offers new releases of this fork (not upstream ones, which lack the fixes).
+   Builds based on upstream 650 and later also offer a Stable or Nightly update channel: keep
+   Stable, as this fork has no nightly builds.
 
 Suggested settings: GPU Accuracy **Fast**, Async shaders **On**. In Ocarina's per-game settings,
 try anti-aliasing **No sharpening**: it skips the game's sharpening network, the single heaviest
@@ -39,9 +46,9 @@ intro and cutscenes at 11 fps on a B580 with the audio falling behind.
 
 | Change | Why | Switch |
 |---|---|---|
-| Game's matrix math on the Arc's matrix units (XMX) | Ocarina's sharpening network uses the Switch 2's matrix instructions. Upstream only runs them on matrix units with a 16x8x16 or 16x16x16 shape; Arc (Xe2) offers 8x16x16, so each one now runs as two 8-row products (zortos293/Lichii#779 by Dylan Hachmann, by way of Fritchii). On a B580 under Linux this took the intro from 12 to 60 fps; on Windows (driver 101.9150) the log says "Guest tensor operations run on 8x16x16 cooperative matrices" when it's on. | `EDEN_NX2_INTEL_XMX=0` turns it off |
-| Faster software tensor math (fallback) | When the matrix units can't be used, the software path reads other lanes with quad and subgroup broadcasts instead of per-lane shuffles, which Intel's compiler turns into slow indirect register reads. On the Frizti fork this took a B580 from about 10 to 30+ fps. | `EDEN_NX2_HMMA_BROADCAST=0` turns it off |
-| Only counter reports wait for their fence at Fast/Low GPU accuracy | Upstream PR #337 makes every fence-flagged report wait for its fence, which fixes white flashes on leaves and walls. A semaphore payload is known when it is sent, so here it still lands at once: holding it turned the waits on it into drains (about 3 fps in Kokiri Forest on a B580). | `EDEN_NX2_FENCE_REPORTS=2` every report (upstream), `=0` none |
+| Game's matrix math on the Arc's matrix units (XMX) | Ocarina's sharpening network uses the Switch 2's matrix instructions. Upstream runs them on matrix units with a 16x8x16 or 16x16x16 shape (and, since build 650, Apple GPUs' 8x8x8); Arc (Xe2) offers 8x16x16, so each one runs here as two 8-row products (zortos293/Lichii#779 by Dylan Hachmann, by way of Fritchii). On a B580 under Linux this took the intro from 12 to 60 fps; on Windows (driver 101.9150) the log says "Guest tensor operations run on 8x16x16 cooperative matrices" when it's on. | `EDEN_NX2_INTEL_XMX=0` turns it off |
+| Faster software tensor math (fallback) | When the matrix units can't be used, the software path reads other lanes with quad and subgroup broadcasts instead of per-lane shuffles, which Intel's compiler turns into slow indirect register reads. On the Frizti fork this took a B580 from about 10 to 30+ fps. Upstream's shared-memory version for Apple GPUs (build 650) is left as it is. | `EDEN_NX2_HMMA_BROADCAST=0` turns it off |
+| Only counter reports wait for their fence at Fast/Low GPU accuracy | Upstream PR #337 makes every fence-flagged report wait for its fence, which fixes white flashes on leaves and walls. A semaphore payload is known when it is sent, so here it still lands at once: holding it turned the waits on it into drains (about 3 fps in Kokiri Forest on a B580). Since build 386 such a payload is synced to the GPU by its value rather than read back from its query, like upstream's immediate payloads (#2425), because the query is freed before that sync runs. | `EDEN_NX2_FENCE_REPORTS=2` every report (upstream), `=0` none |
 | Shader barriers | Since build 228 this is upstream's: on Intel, barriers in uniform control flow stay, and divergent ones become memory barriers or, in compute shaders, run whenever the whole workgroup agrees (#1677, #1742). Before, this fork kept every barrier on discrete Arc cards, which `=0` still does. | `EDEN_NX2_INTEL_STRIP_BARRIERS=0` keeps every barrier |
 | Occlusion checks resolved on discrete Arc cards | Upstream skips them on Intel at Fast/Low accuracy, which draws glows and flares that should be hidden behind walls. | `EDEN_NX2_INTEL_SKIP_OCCLUSION=1` skips them |
 | Optional native float16 on Intel | Off by default, as upstream. | `EDEN_NX2_INTEL_FP16=1` |
@@ -80,7 +87,10 @@ used instead.
 - XeSS needs Intel's `libxess.dll` next to `lichii.exe`. The Windows release zips include it, with
   Intel's licence in `LICENSE-XeSS.txt`. Only a DLL signed by Intel Corporation is loaded.
 - Lichii's glow and particle mask (made for FSR) isn't given to XeSS, as Intel advises unless it
-  clearly helps: XeSS drops its history wherever it's set. `EDEN_NX2_XESS_MASK=1` gives it anyway.
+  clearly helps: XeSS drops its history wherever it's set. The first XeSS build gave it; it was
+  turned off after XeSS was reported to look poor on a B580. `EDEN_NX2_XESS_MASK=1` gives it anyway.
+- After a pause in the game's rendering, XeSS starts its history over, after the same time as
+  upstream's FSR and DLSS: 1 second in builds based on upstream 650, 250 ms before.
 - The preset follows Lichii's resolution: XeSS picks the preset whose input range holds the
   render size. The RCAS sharpness slider doesn't apply to XeSS.
 - `EDEN_NX2_XESS_JITTER=flipy` (or `flipx`, `flipxy`) flips the camera jitter for XeSS, and
@@ -88,7 +98,50 @@ used instead.
   fine detail (grass, fences) shimmers while Link stands still, try `EDEN_NX2_XESS_JITTER=flipy`.
 - XeSS Frame Generation isn't available: Intel only offers it for DirectX 12, and Lichii renders
   with Vulkan. Upstream's own frame generation runs on any GPU, Arc included: Graphics, **Enable Frame
-  Generation**, type **Optical Flow Interpolation (built-in)**.
+  Generation**, type **Lichii Optical Flow Frame Generation** (called Optical Flow Interpolation
+  before build 366). Upstream's FlyHigh frame generation (since build 386) hasn't been tried on Arc.
+
+## Upstream changes that matter on Arc
+
+- **Query waits on Intel's Windows driver** (build 650, #2866): copying query results now waits on
+  the newest query only. Intel's Windows driver waited on each query separately, which upstream
+  measured at about 2.7 ms a frame on an Arc. Intel's Linux (Mesa) drivers keep the old waits.
+- **Render thread** (Graphics > Advanced > Render thread, on by default since build 650): a third
+  GPU thread that records Vulkan commands. Its first version, on by default in build 366, cost
+  about 70% of the frame rate in one of upstream's Ocarina tests, and build 386 turned it off.
+  Upstream has since reworked it and turned it on for every driver but AMD's Windows driver and
+  Macs, Intel's included. It hasn't been measured on Arc here yet: if a build runs slower than the
+  one before, turn it off (or set `EDEN_NX2_RENDER_FOLLOWER=0`), restart the game and compare. The
+  log says `GPU render thread: on` or `off`.
+- **Ocarina fixes** (build 650): volumetric fog corruption, Water Temple stalls and Hyrule Field
+  performance (#3259, #3206, #3246).
+
+## Port notes
+
+Newest first. Each port keeps every change above; these are the ones that needed more than
+re-applying.
+
+- **Build 650** (branch `intel-arc-650`, not yet released). Upstream added its own HMMA paths for
+  Apple GPUs (8x8x8 cooperative matrices, and a shared-memory software version). The Arc 8x16x16
+  path and the Intel broadcast fallback now sit beside them, and the HMMA code for NVIDIA and AMD
+  is the same as upstream's. XeSS takes upstream's longer history pause limit. The redesigned
+  About dialog links to this fork. The release workflow leaves out upstream's new `nightly.yml`,
+  which would build and publish a nightly every 4 hours.
+- **Build 410.** No conflicts in the code.
+- **Build 386.** Upstream found that a query freed early can be reused before its value is synced
+  to the GPU, and syncs immediate payloads by value (#2425). The semaphore payloads this fork
+  doesn't hold for their fence are freed early the same way, so they're now synced by value too.
+  Releases keep their compiler caches on `intel-arc`, since upstream's workflow now saves them only
+  on its `nx2` branch.
+- **Build 366** (release build-1004). The ASTC fix moved into upstream's new
+  `TryPixelFormatFromTextureInfo`. The release workflow now builds every push to `intel-arc` with
+  no path filter: GitHub checks only the first 300 changed files against a path filter, an
+  upstream update changes thousands, and so the Build 341 release push built nothing (GitHub had
+  also switched Actions off on the fork) until it was started by hand.
+- **Build 341** (release build-1003). Barriers follow upstream's handling of divergent control
+  flow on Intel (#1677, #1742) instead of keeping every one; `EDEN_NX2_INTEL_STRIP_BARRIERS=0`
+  still keeps them all. The payload-sync change was re-applied to upstream's rewritten report
+  operations.
 
 ## Building from source
 
