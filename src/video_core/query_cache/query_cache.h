@@ -381,6 +381,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         bool wide;
         bool noted;
         bool timestamp_captured;
+        bool synced; ///< Not in the cache; it can run on the recording thread (see release).
     };
     const ReportOp report_op{
         .query = query,
@@ -393,6 +394,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         .wide = has_timestamp,
         .noted = report_noted,
         .timestamp_captured = sync_timestamp,
+        .synced = is_synced,
     };
     const auto operation_body = [this, op = report_op] {
         const DAddr op_cpu_addr = op.query->guest_address;
@@ -404,6 +406,18 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         const QueryLocation op_location = op.location;
         QueryBase* const query_base = op.query;
         auto* const op_streamer = impl->streamers[op_location.stream_id.Value()];
+        // pending_unregister belongs to the thread that runs the fences' operations. A synced
+        // report runs inside SignalFence instead, on the recording thread, while the fencing
+        // thread may be in UnregisterPending: pushing there corrupted the list (query slots freed
+        // twice, then a crash in the driver). It is in no cache, so only its slot is freed, under
+        // the streamer's lock.
+        const auto release = [this, &op, op_location, op_streamer] {
+            if (op.synced) {
+                op_streamer->Free(op_location.query_id.Value());
+            } else {
+                impl->pending_unregister.push_back(op_location);
+            }
+        };
         SCOPE_EXIT {
             if (op.noted) {
                 impl->rasterizer.FinishReport(op_cpu_addr, op_report_size);
@@ -421,7 +435,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                          trace, asid, op_addr, op_cpu_addr, static_cast<u32>(op_counter_type),
                          static_cast<u32>(query_base->flags));
             }
-            impl->pending_unregister.push_back(op_location);
+            release();
             return;
         }
         if (False(query_base->flags & QueryFlagBits::IsFinalValueSynced)) [[unlikely]] {
@@ -434,7 +448,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             }
             LOG_ERROR(HW_GPU,
                       "Query report value not synchronized. Consider increasing GPU accuracy.");
-            impl->pending_unregister.push_back(op_location);
+            release();
             return;
         }
         query_base->value += op_streamer->GetAmendValue();
@@ -446,7 +460,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         auto& direct_words = Tegra::Nx2DirectReleaseWords::Get();
         if (op_mirrored && direct_words.Contains(op_addr)) {
             // The word got a direct release since the puller sent this one.
-            impl->pending_unregister.push_back(op_location);
+            release();
             return;
         }
         if (op_pointer == nullptr) {
@@ -474,7 +488,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                      wide ? 8 : 4, wide ? query_base->value : static_cast<u32>(query_base->value),
                      static_cast<u32>(query_base->flags));
         }
-        impl->pending_unregister.push_back(op_location);
+        release();
     };
     static_assert(sizeof(operation_body) <= 48,
                   "the report operation must fit MSVC's std::function storage");
@@ -489,8 +503,8 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         impl->rasterizer.SyncOperation(std::move(operation));
     }
     if (is_synced) {
-        // Left out of the cache, so nothing waits on it. It is freed once its operation has run,
-        // like every other report: the operation reads the query, its address included.
+        // Left out of the cache, so nothing waits on it. Its operation frees it once it is done
+        // with it: it reads the query, its address included.
         return;
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
