@@ -9,7 +9,7 @@ It's unofficial. Report problems with these builds in this fork's
 [issues](https://github.com/Unfixedeward/Lichii/issues), not to upstream.
 
 Each new upstream build is ported first on its own `intel-arc-<build>` branch (the newest is
-[`intel-arc-650`](https://github.com/Unfixedeward/Lichii/tree/intel-arc-650)), and merged into
+[`intel-arc-817`](https://github.com/Unfixedeward/Lichii/tree/intel-arc-817)), and merged into
 `intel-arc`, which makes a release, when it's ready. What changed in each port, and why, is under
 [Port notes](#port-notes).
 
@@ -46,9 +46,9 @@ intro and cutscenes at 11 fps on a B580 with the audio falling behind.
 
 | Change | Why | Switch |
 |---|---|---|
-| Game's matrix math on the Arc's matrix units (XMX) | Ocarina's sharpening network uses the Switch 2's matrix instructions. Upstream runs them on matrix units with a 16x8x16 or 16x16x16 shape (and, since build 650, Apple GPUs' 8x8x8); Arc (Xe2) offers 8x16x16, so each one runs here as two 8-row products (zortos293/Lichii#779 by Dylan Hachmann, by way of Fritchii). On a B580 under Linux this took the intro from 12 to 60 fps; on Windows (driver 101.9150) the log says "Guest tensor operations run on 8x16x16 cooperative matrices" when it's on. | `EDEN_NX2_INTEL_XMX=0` turns it off |
+| Game's matrix math on the Arc's matrix units (XMX) | Ocarina's sharpening network uses the Switch 2's matrix instructions, and Arc (Xe2) has only 8x16x16 matrix units. Up to build 650 this fork ran each one as two 8-row products (zortos293/Lichii#779 by Dylan Hachmann, by way of Fritchii); on a B580 under Linux that took the intro from 12 to 60 fps. Since build 715 upstream does it itself, as one transposed product each (#3492), and this fork uses upstream's. The log says "VK_KHR_cooperative_matrix enabled for guest tensor operations" when it's on. | `EDEN_NX2_INTEL_XMX=0` turns it off |
 | Faster software tensor math (fallback) | When the matrix units can't be used, the software path reads other lanes with quad and subgroup broadcasts instead of per-lane shuffles, which Intel's compiler turns into slow indirect register reads. On the Frizti fork this took a B580 from about 10 to 30+ fps. Upstream's shared-memory version for Apple GPUs (build 650) is left as it is. | `EDEN_NX2_HMMA_BROADCAST=0` turns it off |
-| Only counter reports wait for their fence at Fast/Low GPU accuracy | Upstream PR #337 makes every fence-flagged report wait for its fence, which fixes white flashes on leaves and walls. A semaphore payload is known when it is sent, so here it still lands at once: holding it turned the waits on it into drains (about 3 fps in Kokiri Forest on a B580). Since build 386 such a payload is synced to the GPU by its value rather than read back from its query, like upstream's immediate payloads (#2425), because the query is freed before that sync runs. | `EDEN_NX2_FENCE_REPORTS=2` every report (upstream), `=0` none |
+| Only counter reports wait for their fence at Fast/Low GPU accuracy | Upstream PR #337 makes every fence-flagged report wait for its fence, which fixes white flashes on leaves and walls. A semaphore payload is known when it is sent, so here it still lands at once: holding it turned the waits on it into drains (about 3 fps in Kokiri Forest on a B580). Since build 386 such a payload is synced to the GPU by its value rather than read back from its query, like upstream's immediate payloads (#2425), because the query can be freed before that sync runs. Since build 817 the query is freed only after the report lands, because upstream now reads the report's address from it then (#3786). | `EDEN_NX2_FENCE_REPORTS=2` every report (upstream), `=0` none |
 | Shader barriers | Since build 228 this is upstream's: on Intel, barriers in uniform control flow stay, and divergent ones become memory barriers or, in compute shaders, run whenever the whole workgroup agrees (#1677, #1742). Before, this fork kept every barrier on discrete Arc cards, which `=0` still does. | `EDEN_NX2_INTEL_STRIP_BARRIERS=0` keeps every barrier |
 | Occlusion checks resolved on discrete Arc cards | Upstream skips them on Intel at Fast/Low accuracy, which draws glows and flares that should be hidden behind walls. | `EDEN_NX2_INTEL_SKIP_OCCLUSION=1` skips them |
 | Optional native float16 on Intel | Off by default, as upstream. | `EDEN_NX2_INTEL_FP16=1` |
@@ -122,6 +122,14 @@ used instead.
 Newest first. Each port keeps every change above; these are the ones that needed more than
 re-applying.
 
+- **Build 817** (branch `intel-arc-817`, not yet released). Upstream now runs guest HMMA on Arc's
+  8x16x16 matrix units itself (#3492, by jconabree), as one transposed product per HMMA where this
+  fork ran two, so the fork's version is dropped; `EDEN_NX2_INTEL_XMX=0` still turns it off.
+  Upstream also changed report operations to read their address from the query when they run
+  (#3786). The semaphore payloads this fork doesn't hold for their fence used to free their query
+  at once, so a reused query could have sent a value to the wrong address; they're now freed after
+  they land, like every other report. The release notes carry upstream's warning for anyone who
+  used Help > Restore Previous Version.
 - **Build 650** (release build-1006). Upstream added its own HMMA paths for
   Apple GPUs (8x8x8 cooperative matrices, and a shared-memory software version). The Arc 8x16x16
   path and the Intel broadcast fallback now sit beside them, and the HMMA code for NVIDIA and AMD
