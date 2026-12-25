@@ -2739,8 +2739,10 @@ void Device::RemoveUnsuitableExtensions() {
         fp8_matrix_shapes = has_fp32_result_shape(VK_COMPONENT_TYPE_FLOAT16_KHR) &&
                             has_fp32_result_shape(VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT);
         // Intel Xe2 only has 8x16x16: each HMMA is one transposed product.
-        cooperative_hmma_8x16x16 =
-            usable && has_shape(8, 16) && IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT);
+        // EDEN_NX2_INTEL_XMX=0 keeps it in the software helper, to compare.
+        cooperative_hmma_8x16x16 = usable && has_shape(8, 16) &&
+                                   IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT) &&
+                                   IntelWorkarounds::EnvFlag("EDEN_NX2_INTEL_XMX", true);
         extensions.cooperative_matrix = cooperative_hmma_16x8x16 || cooperative_hmma_16x16x16 ||
                                         cooperative_hmma_8x8x8 || cooperative_hmma_8x16x16;
         features.cooperative_matrix.cooperativeMatrixRobustBufferAccess = VK_FALSE;
